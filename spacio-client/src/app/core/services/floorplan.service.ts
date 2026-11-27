@@ -47,6 +47,12 @@ type IFloorplanSnapshot = {
   furniture: IPlacedFurniture[];
 };
 
+export interface ILiveFurnitureTransform {
+  instanceId: string;
+  x: number;
+  z: number;
+}
+
 @Injectable({ providedIn: 'root' })
 export class FloorplanService {
   private readonly _walls: WritableSignal<IWallSegment[]> = signal<IWallSegment[]>(
@@ -68,6 +74,11 @@ export class FloorplanService {
 
   private readonly _selectedFurnitureId: WritableSignal<string | null> = signal<string | null>(null);
   public readonly selectedFurnitureId: Signal<string | null> = this._selectedFurnitureId.asReadonly();
+
+  private readonly _liveFurnitureTransform: WritableSignal<ILiveFurnitureTransform | null> =
+    signal<ILiveFurnitureTransform | null>(null);
+  public readonly liveFurnitureTransform: Signal<ILiveFurnitureTransform | null> =
+    this._liveFurnitureTransform.asReadonly();
 
   private readonly _undoStack: WritableSignal<IFloorplanSnapshot[]> = signal<IFloorplanSnapshot[]>([]);
   private readonly _redoStack: WritableSignal<IFloorplanSnapshot[]> = signal<IFloorplanSnapshot[]>([]);
@@ -275,6 +286,7 @@ export class FloorplanService {
     this._selectedWallId.set(null);
     this._selectedOpeningId.set(null);
     this._selectedFurnitureId.set(null);
+    this._liveFurnitureTransform.set(null);
   }
 
   public clearAllWalls(): void {
@@ -325,6 +337,23 @@ export class FloorplanService {
     return true;
   }
 
+  public setLiveFurniturePosition(instanceId: string, x: number, z: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) {
+      return;
+    }
+    this._liveFurnitureTransform.set({ instanceId, x, z });
+  }
+
+  public clearLiveFurniturePosition(instanceId?: string): void {
+    const current: ILiveFurnitureTransform | null = this._liveFurnitureTransform();
+    if (!current) {
+      return;
+    }
+    if (instanceId === undefined || current.instanceId === instanceId) {
+      this._liveFurnitureTransform.set(null);
+    }
+  }
+
   public removeFurniture(instanceId: string): void {
     const exists: boolean = this._furniture().some(
       (item: IPlacedFurniture): boolean => item.instanceId === instanceId
@@ -338,6 +367,9 @@ export class FloorplanService {
     );
     if (this._selectedFurnitureId() === instanceId) {
       this._selectedFurnitureId.set(null);
+    }
+    if (this._liveFurnitureTransform()?.instanceId === instanceId) {
+      this._liveFurnitureTransform.set(null);
     }
   }
 

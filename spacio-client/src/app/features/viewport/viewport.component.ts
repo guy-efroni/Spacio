@@ -147,6 +147,15 @@ interface IFurnitureGhost {
   dispose: () => void;
 }
 
+interface IFurnitureDragState {
+  instanceId: string;
+  offsetX: number;
+  offsetZ: number;
+  startClientX: number;
+  startClientY: number;
+  moved: boolean;
+}
+
 @Component({
   selector: 'app-viewport',
   standalone: true,
@@ -229,6 +238,7 @@ export class ViewportComponent implements OnDestroy {
     signal<IFurnitureBlueprint | null>(null);
   private _pendingFurnitureRotationY: number = 0;
   private _furnitureGhost: IFurnitureGhost | null = null;
+  private _furnitureDrag: IFurnitureDragState | null = null;
 
   private readonly _onPointerDown: (event: PointerEvent) => void = (event: PointerEvent): void =>
     this._handlePointerDown(event);
@@ -238,6 +248,7 @@ export class ViewportComponent implements OnDestroy {
     this._handlePointerUp(event);
   private readonly _onPointerCancel: () => void = (): void => {
     this._pointerDownPosition = null;
+    this._cancelFurnitureDrag();
   };
   private readonly _onContextMenu: (event: MouseEvent) => void = (event: MouseEvent): void =>
     this._handleContextMenu(event);
@@ -611,6 +622,7 @@ export class ViewportComponent implements OnDestroy {
 
     if (isPrimaryClick) {
       this._pointerDownPosition = { x: event.clientX, y: event.clientY };
+      this._beginFurnitureDrag(event);
     }
   }
 
@@ -619,6 +631,11 @@ export class ViewportComponent implements OnDestroy {
     this._pointerDownPosition = null;
 
     const isPrimaryClick: boolean = event.button === PRIMARY_POINTER_BUTTON;
+
+    if (this._furnitureDrag) {
+      this._finishFurnitureDrag();
+      return;
+    }
 
     if (!downPosition || !isPrimaryClick) return;
     if (this.isDrawingMode() || this.isRulerMode() || this.isPlacingFurnitureMode()) return;
@@ -765,7 +782,123 @@ export class ViewportComponent implements OnDestroy {
     return userData.type === WALL_USER_DATA_TYPE && typeof userData.id === 'string';
   }
 
+  private _beginFurnitureDrag(event: PointerEvent): void {
+    const instanceId: string | null = this._pickFurnitureId(event.clientX, event.clientY);
+    if (!instanceId) return;
+    const instance: IFurnitureInstance | undefined = this._furnitureInstances.get(instanceId);
+    if (!instance) return;
+    const point: THREE.Vector3 | null = this._getFloorPlanePoint(event.clientX, event.clientY);
+    if (!point) return;
+
+    const position: THREE.Vector3 = instance.group.position;
+    this.floorplanService.selectFurniture(instanceId);
+    this._furnitureDrag = {
+      instanceId,
+      offsetX: point.x - position.x,
+      offsetZ: point.z - position.z,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      moved: false,
+    };
+
+    if (this._controls) {
+      this._controls.enabled = false;
+    }
+  }
+
+  private _updateFurnitureDrag(event: PointerEvent): void {
+    const drag: IFurnitureDragState | null = this._furnitureDrag;
+    if (!drag) return;
+
+    if (!drag.moved) {
+      const distance: number = Math.hypot(
+        event.clientX - drag.startClientX,
+        event.clientY - drag.startClientY,
+      );
+      if (distance <= VIEWPORT_CLICK_DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+    }
+
+    const point: THREE.Vector3 | null = this._getFloorPlanePoint(event.clientX, event.clientY);
+    if (!point) return;
+    const instance: IFurnitureInstance | undefined = this._furnitureInstances.get(drag.instanceId);
+    if (!instance) return;
+
+    const nextX: number = point.x - drag.offsetX;
+    const nextZ: number = point.z - drag.offsetZ;
+    instance.group.position.set(nextX, this._getFurniturePlacementY(), nextZ);
+    instance.group.updateMatrixWorld(true);
+
+    const outline: THREE.BoxHelper | undefined = this._furnitureSelectionOutlines.get(
+      drag.instanceId,
+    );
+    if (outline) outline.update();
+
+    this.floorplanService.setLiveFurniturePosition(drag.instanceId, nextX, nextZ);
+  }
+
+  private _finishFurnitureDrag(): void {
+    const drag: IFurnitureDragState | null = this._furnitureDrag;
+    this._furnitureDrag = null;
+    if (this._controls) {
+      this._controls.enabled = true;
+    }
+    if (!drag) return;
+
+    this.floorplanService.clearLiveFurniturePosition(drag.instanceId);
+
+    if (!drag.moved) {
+      this._syncFurniture(
+        this.floorplanService.furniture(),
+        this.floorplanService.selectedFurnitureId(),
+      );
+      return;
+    }
+
+    const instance: IFurnitureInstance | undefined = this._furnitureInstances.get(drag.instanceId);
+    if (!instance) return;
+    const item: IPlacedFurniture | undefined = this.floorplanService
+      .furniture()
+      .find((furniture: IPlacedFurniture): boolean => furniture.instanceId === drag.instanceId);
+    const baseY: number = item ? item.position.y : 0;
+    this.floorplanService.updateFurniture(drag.instanceId, {
+      position: { x: instance.group.position.x, y: baseY, z: instance.group.position.z },
+    });
+  }
+
+  private _cancelFurnitureDrag(): void {
+    if (!this._furnitureDrag) return;
+    const instanceId: string = this._furnitureDrag.instanceId;
+    this._furnitureDrag = null;
+    if (this._controls) {
+      this._controls.enabled = true;
+    }
+    this.floorplanService.clearLiveFurniturePosition(instanceId);
+    this._syncFurniture(
+      this.floorplanService.furniture(),
+      this.floorplanService.selectedFurnitureId(),
+    );
+  }
+
+  private _getFloorPlanePoint(clientX: number, clientY: number): THREE.Vector3 | null {
+    if (!this._renderer || !this._camera) return null;
+    const rect: DOMRect = this._renderer.domElement.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    this._mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this._raycaster.setFromCamera(this._mouse, this._camera);
+    const intersection: THREE.Vector3 | null = this._raycaster.ray.intersectPlane(
+      this._floorPlane,
+      this._intersectionPoint,
+    );
+    return intersection ? intersection.clone() : null;
+  }
+
   private _handlePointerMove(event: PointerEvent): void {
+    if (this._furnitureDrag) {
+      this._updateFurnitureDrag(event);
+      return;
+    }
     if (this.isDrawingMode() && this._drawingStartPoint) {
       const point: { x: number; y: number } | null = this._getSnappedFloorPoint(event);
       if (!point) return;
@@ -1618,6 +1751,7 @@ export class ViewportComponent implements OnDestroy {
     this._previewMaterial = undefined;
     this._previewLine = undefined;
     this._drawingStartPoint = null;
+    this._furnitureDrag = null;
 
     this._controls?.dispose();
     this._controls = undefined;

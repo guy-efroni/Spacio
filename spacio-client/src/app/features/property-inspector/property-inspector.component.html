@@ -294,6 +294,28 @@
     <div class="inspector-panel__content">
       <div class="inspector-panel__section">
         <label class="inspector-panel__control-label">Transform</label>
+        <div class="inspector-panel__scale-grid">
+          <label class="inspector-panel__field"
+            ><span class="inspector-panel__field-label">Position X (m)</span>
+            <input
+              type="number"
+              class="inspector-panel__input"
+              [value]="formatNum(item.position.x)"
+              [step]="furniturePositionStep"
+              (change)="onFurniturePositionChange('x', $any($event.target).valueAsNumber)"
+            />
+          </label>
+          <label class="inspector-panel__field"
+            ><span class="inspector-panel__field-label">Position Z (m)</span>
+            <input
+              type="number"
+              class="inspector-panel__input"
+              [value]="formatNum(item.position.z)"
+              [step]="furniturePositionStep"
+              (change)="onFurniturePositionChange('z', $any($event.target).valueAsNumber)"
+            />
+          </label>
+        </div>
         <label class="inspector-panel__field"
           ><span class="inspector-panel__field-label">Rotation Y (°)</span>
           <input

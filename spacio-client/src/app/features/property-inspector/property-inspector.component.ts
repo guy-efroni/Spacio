@@ -2,7 +2,7 @@
 import { FormsModule } from '@angular/forms';
 import { DecimalPipe } from '@angular/common';
 import { Router } from '@angular/router';
-import { FloorplanService } from '../../core/services/floorplan.service';
+import { FloorplanService, ILiveFurnitureTransform } from '../../core/services/floorplan.service';
 import { FurnitureCatalogService } from '../../core/services/furniture-catalog.service';
 import { OpeningPlacementBounds, getOpeningPlacementBounds } from '../../shared/utils/opening.util';
 import {
@@ -74,11 +74,15 @@ export class PropertyInspectorComponent {
     computed<IPlacedFurniture | null>(() => {
       const id: string | null = this._floorplanService.selectedFurnitureId();
       if (!id) return null;
-      return (
-        this._floorplanService
-          .furniture()
-          .find((item: IPlacedFurniture): boolean => item.instanceId === id) ?? null
-      );
+      const base: IPlacedFurniture | undefined = this._floorplanService
+        .furniture()
+        .find((item: IPlacedFurniture): boolean => item.instanceId === id);
+      if (!base) return null;
+      const live: ILiveFurnitureTransform | null = this._floorplanService.liveFurnitureTransform();
+      if (live && live.instanceId === id) {
+        return { ...base, position: { ...base.position, x: live.x, z: live.z } };
+      }
+      return base;
     });
 
   public readonly selectedBlueprint: Signal<IFurnitureBlueprint | null> =
@@ -153,6 +157,7 @@ export class PropertyInspectorComponent {
   public readonly openingPositionStep: number = 0.05;
 
   public readonly furnitureScaleStep: number = 0.05;
+  public readonly furniturePositionStep: number = 0.05;
   public readonly minFurnitureScale: number = 0.2;
   public readonly maxFurnitureScale: number = 5;
   public readonly finishPresets: readonly { name: string; roughness: number; metalness: number }[] =
@@ -388,6 +393,14 @@ export class PropertyInspectorComponent {
     const item: IPlacedFurniture | null = this.selectedFurniture();
     if (!item || !Number.isFinite(value)) return;
     this._floorplanService.updateFurniture(item.instanceId, { rotationY: value * DEG_TO_RAD });
+  }
+
+  public onFurniturePositionChange(axis: 'x' | 'z', value: number): void {
+    const item: IPlacedFurniture | null = this.selectedFurniture();
+    if (!item || !Number.isFinite(value)) return;
+    this._floorplanService.updateFurniture(item.instanceId, {
+      position: { ...item.position, [axis]: value },
+    });
   }
 
   public onFurnitureScaleChange(axis: 'x' | 'y' | 'z', value: number): void {
