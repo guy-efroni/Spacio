@@ -6,6 +6,7 @@ import {
   IFurnitureBlueprint,
   IFurniturePart,
   IFurniturePartDimensions,
+  IFurniturePartOutlines,
   IFurniturePartSculpt,
   IMaterialPresetDefinition,
   ISculptPoint,
@@ -14,16 +15,20 @@ import {
   SCULPT_MAX_POINTS,
   TMaterialPreset,
   TFurnitureCategory,
+  TOutlineView,
   TPartShape,
   TSculptMode,
   TSculptPresetId,
   clampBevel,
   clampTaper,
   cloneFurniturePart,
+  cloneFurniturePartOutlines,
   cloneFurniturePartSculpt,
+  createDefaultFurnitureOutlines,
   createFurniturePart,
   createFurniturePartSculpt,
   getMaterialPresetDefinition,
+  normalizeOutlinePoints,
   normalizeSculptPoints,
   getMaterialPresetSwatch,
   getSculptPreset,
@@ -300,6 +305,42 @@ export class CraftWorkbenchService {
   public updatePartColor(color: string): void {
     if (!HEX_COLOR_PATTERN.test(color)) return;
     this._updateSelectedPart((part: IFurniturePart): IFurniturePart => ({ ...part, color }));
+  }
+
+  public openShapeStudio(partId: string): void {
+    const part: IFurniturePart | undefined = this._draft().parts.find(
+      (item: IFurniturePart): boolean => item.id === partId,
+    );
+    if (!part || part.outlines) return;
+    const outlines: IFurniturePartOutlines = createDefaultFurnitureOutlines(part.shape);
+    this._mutateDraft((blueprint: IFurnitureBlueprint): IFurnitureBlueprint => ({
+      ...blueprint,
+      parts: blueprint.parts.map((item: IFurniturePart): IFurniturePart =>
+        item.id === partId ? { ...item, outlines } : item,
+      ),
+    }));
+  }
+
+  public updatePartOutlines(outlines: IFurniturePartOutlines): void {
+    if (!outlines) return;
+    const normalized: IFurniturePartOutlines = {
+      top: normalizeOutlinePoints(outlines.top),
+      front: normalizeOutlinePoints(outlines.front),
+      side: normalizeOutlinePoints(outlines.side),
+    };
+    this._updateSelectedPart((part: IFurniturePart): IFurniturePart => ({
+      ...part,
+      outlines: normalized,
+    }));
+  }
+
+  public resetPartOutline(view: TOutlineView): void {
+    this._updateSelectedPart((part: IFurniturePart): IFurniturePart => {
+      const defaults: IFurniturePartOutlines = createDefaultFurnitureOutlines(part.shape);
+      const outlines: IFurniturePartOutlines =
+        cloneFurniturePartOutlines(part.outlines) ?? defaults;
+      return { ...part, outlines: { ...outlines, [view]: defaults[view] } };
+    });
   }
 
   public sculptSelectedPart(): void {

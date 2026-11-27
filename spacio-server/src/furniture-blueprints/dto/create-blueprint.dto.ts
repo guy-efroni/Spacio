@@ -15,7 +15,9 @@ import {
 import type {
   IFurnitureBlueprint,
   IFurniturePart,
+  IFurniturePartOutlines,
   IFurniturePartSculpt,
+  IOutlinePoint,
   ISculptPoint,
   TMaterialFinish,
   TMaterialPreset,
@@ -92,6 +94,27 @@ export class FurniturePartSculptDto implements IFurniturePartSculpt {
   points: SculptPointDto[];
 }
 
+export class OutlinePointDto implements IOutlinePoint {
+  @IsNumber() @Min(-0.5) @Max(0.5) x: number;
+  @IsNumber() @Min(-0.5) @Max(0.5) y: number;
+  @IsIn(SCULPT_POINT_KINDS) kind: TSculptPointKind;
+}
+
+export class FurniturePartOutlinesDto implements IFurniturePartOutlines {
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => OutlinePointDto)
+  top: OutlinePointDto[];
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => OutlinePointDto)
+  front: OutlinePointDto[];
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => OutlinePointDto)
+  side: OutlinePointDto[];
+}
+
 export class FurniturePartDto implements IFurniturePart {
   @IsString() id: string;
   @IsString() name: string;
@@ -109,6 +132,10 @@ export class FurniturePartDto implements IFurniturePart {
   @ValidateNested()
   @Type(() => FurniturePartSculptDto)
   sculpt?: FurniturePartSculptDto;
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => FurniturePartOutlinesDto)
+  outlines?: FurniturePartOutlinesDto;
 }
 
 export class MaterialSlotDto {
@@ -147,6 +174,19 @@ function toFurniturePartSculpt(
   };
 }
 
+function toFurniturePartOutlines(
+  outlines: FurniturePartOutlinesDto | undefined,
+): IFurniturePartOutlines | undefined {
+  if (!outlines) return undefined;
+  const toPoints = (points: OutlinePointDto[]): IOutlinePoint[] =>
+    points.map((point: OutlinePointDto): IOutlinePoint => ({ ...point }));
+  return {
+    top: toPoints(outlines.top),
+    front: toPoints(outlines.front),
+    side: toPoints(outlines.side),
+  };
+}
+
 function toFurniturePart(dto: FurniturePartDto): IFurniturePart {
   return {
     id: dto.id,
@@ -160,6 +200,7 @@ function toFurniturePart(dto: FurniturePartDto): IFurniturePart {
     materialPreset: dto.materialPreset,
     color: dto.color,
     sculpt: toFurniturePartSculpt(dto.sculpt),
+    outlines: toFurniturePartOutlines(dto.outlines),
   };
 }
 

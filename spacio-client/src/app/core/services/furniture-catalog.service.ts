@@ -5,6 +5,7 @@ import {
   IFurnitureBlueprint,
   IFurniturePart,
   IFurniturePartDimensions,
+  IFurniturePartOutlines,
   IFurniturePartSculpt,
   IMaterialSlot,
   MATERIAL_FINISH_OPTIONS,
@@ -18,6 +19,7 @@ import {
   clampTaper,
   cloneBlueprint,
   cloneFurniturePart,
+  cloneFurniturePartOutlines,
   cloneFurniturePartSculpt,
   createBlankBlueprint,
   createFurniturePartSculpt,
@@ -44,6 +46,7 @@ interface ILegacyPartRecord {
   materialPreset?: string;
   color?: string;
   sculpt?: IFurniturePartSculpt;
+  outlines?: IFurniturePartOutlines;
 }
 
 interface ILegacyBlueprintRecord {
@@ -147,6 +150,7 @@ function normalizePart(
     materialPreset,
     color,
     sculpt,
+    outlines: part.outlines ? cloneFurniturePartOutlines(part.outlines) : undefined,
   });
 }
 

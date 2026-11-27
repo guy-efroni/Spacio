@@ -1,102 +1,115 @@
-<section class="sculptor">
-  <header class="sculptor__header">
+<section class="studio">
+  <header class="studio__header">
     <div>
-      <span class="sculptor__eyebrow">Silhouette sculptor</span>
-      <h3>Shape the outline</h3>
+      <span class="studio__eyebrow">Shape studio</span>
+      <h3>Three-view silhouette</h3>
     </div>
     <button
       type="button"
-      class="sculptor__close"
-      aria-label="Close silhouette sculptor"
+      class="studio__close"
+      aria-label="Close shape studio"
       (click)="close()"
     >
       ×
     </button>
   </header>
 
-  <div class="sculptor__modes" role="group" aria-label="Sculpt mode">
-    <button
-      type="button"
-      class="sculptor__mode"
-      [class.sculptor__mode--active]="mode === 'extrude'"
-      (click)="setMode('extrude')"
-    >
-      Extrude 2D
-    </button>
-    <button
-      type="button"
-      class="sculptor__mode"
-      [class.sculptor__mode--active]="mode === 'lathe'"
-      (click)="setMode('lathe')"
-    >
-      Lathe 360°
-    </button>
-  </div>
-
-  <div class="sculptor__presets">
-    @for (preset of presets; track preset.id) {
-      <button type="button" class="sculptor__preset" (click)="selectPreset(preset.id)">
-        {{ preset.label }}
-      </button>
+  <div class="studio__views">
+    @for (view of viewModels(); track view.key) {
+      <article class="studio-view">
+        <div class="studio-view__head">
+          <div class="studio-view__title">
+            <strong>{{ view.label }}</strong>
+            <span>{{ view.axis }}</span>
+          </div>
+          <div class="studio-view__actions">
+            <button
+              type="button"
+              class="studio-view__toggle"
+              (click)="toggleSelectedPointKind(view.key)"
+            >
+              {{ view.kindLabel }}
+            </button>
+            <button
+              type="button"
+              class="studio-view__reset"
+              [attr.aria-label]="'Reset ' + view.label + ' view'"
+              (click)="reset(view.key)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M3 12a9 9 0 1 0 2.6-6.4" />
+                <path d="M3 4v5h5" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <svg
+          class="studio-view__pad"
+          viewBox="0 0 320 190"
+          preserveAspectRatio="none"
+          (pointermove)="onPointerMove($event)"
+          (pointerup)="onPointerUp($event)"
+          (pointercancel)="onPointerUp($event)"
+        >
+          <defs>
+            <pattern
+              [attr.id]="'studio-grid-' + view.key"
+              width="16"
+              height="16"
+              patternUnits="userSpaceOnUse"
+            >
+              <path
+                d="M 16 0 L 0 0 0 16"
+                fill="none"
+                stroke="rgba(255,255,255,0.055)"
+                stroke-width="1"
+              />
+            </pattern>
+          </defs>
+          <rect
+            x="0"
+            y="0"
+            width="320"
+            height="190"
+            [attr.fill]="'url(#studio-grid-' + view.key + ')'"
+          />
+          <path class="studio-view__outline" [attr.d]="view.path" />
+          @for (point of view.points; track $index) {
+            <line
+              class="studio-view__segment-hit"
+              [attr.x1]="pointX(point)"
+              [attr.y1]="pointY(point)"
+              [attr.x2]="nextPointX(view.key, $index)"
+              [attr.y2]="nextPointY(view.key, $index)"
+              (pointerdown)="startSegmentDrag($event, view.key, $index)"
+            />
+            <line
+              class="studio-view__segment"
+              [attr.x1]="pointX(point)"
+              [attr.y1]="pointY(point)"
+              [attr.x2]="nextPointX(view.key, $index)"
+              [attr.y2]="nextPointY(view.key, $index)"
+            />
+          }
+          @for (point of view.points; track $index) {
+            <circle
+              class="studio-view__point"
+              [class.studio-view__point--smooth]="point.kind === 'smooth'"
+              [class.studio-view__point--selected]="isSelected(view.key, $index)"
+              [attr.cx]="pointX(point)"
+              [attr.cy]="pointY(point)"
+              r="5"
+              (pointerdown)="startPointDrag($event, view.key, $index)"
+              (dblclick)="togglePointKind(view.key, $index)"
+            />
+          }
+        </svg>
+      </article>
     }
   </div>
 
-  <div class="sculptor__canvas-wrap">
-    <svg
-      #pad
-      class="sculptor__pad"
-      viewBox="0 0 320 220"
-      preserveAspectRatio="xMidYMid meet"
-      (pointermove)="onPointerMove($event)"
-      (pointerup)="onPointerUp($event)"
-      (pointercancel)="onPointerUp($event)"
-    >
-      <defs>
-        <pattern id="sculpt-grid" width="20" height="20" patternUnits="userSpaceOnUse">
-          <path
-            d="M 20 0 L 0 0 0 20"
-            fill="none"
-            stroke="rgba(255,255,255,0.07)"
-            stroke-width="1"
-          />
-        </pattern>
-        <pattern id="sculpt-grid-major" width="100" height="100" patternUnits="userSpaceOnUse">
-          <rect width="100" height="100" fill="url(#sculpt-grid)" />
-          <path
-            d="M 100 0 L 0 0 0 100"
-            fill="none"
-            stroke="rgba(203,182,138,0.14)"
-            stroke-width="1"
-          />
-        </pattern>
-      </defs>
-      <rect x="0" y="0" width="320" height="220" fill="url(#sculpt-grid-major)" />
-      <path class="sculptor__outline" [attr.d]="path()" />
-      @for (index of segments(); track $index) {
-        <circle
-          class="sculptor__midpoint"
-          [attr.cx]="midpointX(index)"
-          [attr.cy]="midpointY(index)"
-          r="4"
-          (click)="addPoint(index)"
-        />
-      }
-      @for (point of pointsView(); track $index) {
-        <circle
-          class="sculptor__point"
-          [class.sculptor__point--smooth]="point.kind === 'smooth'"
-          [attr.cx]="pointX(point)"
-          [attr.cy]="pointY(point)"
-          r="6"
-          (pointerdown)="startDrag($event, $index)"
-          (dblclick)="removePoint($index)"
-        />
-      }
-    </svg>
-  </div>
-
-  <footer class="sculptor__footer">
-    <span>Drag points · click edge to add · click point for corner · double-click to remove</span>
-    <span class="sculptor__badge">Live 3D</span>
+  <footer class="studio__footer">
+    <span>Drag points · drag edges to insert · double-click to toggle corner</span>
+    <span class="studio__badge">Live 3D</span>
   </footer>
 </section>

@@ -171,11 +171,9 @@
     @if (sculptorOpen() && selectedPart()) {
       <aside class="sculptor-dock">
         <app-shape-sculptor-panel
-          [points]="sculptPoints()"
-          [mode]="sculptMode()"
-          (pointsChange)="onSculptPointsChange($event)"
-          (modeChange)="onSculptModeChange($event)"
-          (presetChange)="onSculptPresetChange($event)"
+          [outlines]="shapeOutlines()"
+          (outlinesChange)="onOutlinesChange($event)"
+          (resetView)="onOutlineReset($event)"
           (closed)="closeSculptor()"
         />
       </aside>
@@ -321,8 +319,8 @@
             <div class="shape-summary">
               <span class="shape-summary__label">Current form</span>
               <strong>{{ part.shape }}</strong>
-              @if (isSculptedPart()) {
-                <span class="shape-summary__badge">Custom outline</span>
+              @if (part.outlines) {
+                <span class="shape-summary__badge">3-view shape</span>
               }
             </div>
 
@@ -358,14 +356,14 @@
               </div>
             </div>
 
-            <button type="button" class="sculpt-button" (click)="onSculptOutline()">
+            <button type="button" class="sculpt-button" (click)="onEditShape()">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                 <path d="M4 18c3-8 6 2 9-6s5 0 7-3" />
                 <circle cx="4" cy="18" r="1.6" />
                 <circle cx="20" cy="9" r="1.6" />
               </svg>
-              <span>Sculpt 2D Outline</span>
-              <small>Live extrusion</small>
+              <span>Edit Shape</span>
+              <small>3-view studio</small>
             </button>
           </section>
         }
@@ -421,7 +419,7 @@
         <section class="inspector-empty">
           <span class="inspector-empty__glyph"></span>
           <h3>Nothing selected</h3>
-          <p>Select a part to transform, sculpt, or finish it.</p>
+          <p>Select a part to transform, shape, or finish it.</p>
         </section>
       }
     </aside>

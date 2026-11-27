@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Brush, Evaluator, INTERSECTION } from 'three-bvh-csg';
 import {
   DEFAULT_FURNITURE_MATERIAL_FINISH,
   DEFAULT_FURNITURE_SLOT_COLOR,
@@ -12,16 +14,24 @@ import {
   GLASS_FINISH_SETTINGS,
   IFurniturePart,
   IFurniturePartMaterialOverride,
+  IFurniturePartOutlines,
   IFurniturePartSculpt,
   IMaterialPresetDefinition,
   IMaterialSlot,
+  IOutlinePoint,
   MATERIAL_PRESET_IDS,
   MATERIAL_PRESET_OPTIONS,
-  cloneFurniturePartSculpt,
-  createFurniturePartSculpt,
-  sculptModeForPartShape,
+  OUTLINE_VIEWS,
   TMaterialFinish,
   TMaterialPreset,
+  TOutlineView,
+  TSculptPointKind,
+  cloneFurniturePartOutlines,
+  cloneFurniturePartSculpt,
+  createDefaultFurnitureOutlines,
+  createFurniturePartSculpt,
+  isDefaultOutline,
+  sculptModeForPartShape,
 } from '@spacio/shared-types';
 
 const CYLINDER_SEGMENTS = 40;
@@ -35,6 +45,7 @@ const ROUNDED_BOX_MAX_SEGMENTS = 8;
 const SCULPT_CURVE_SEGMENTS = 10;
 const LATHE_SEGMENTS = 56;
 const MIN_GEOMETRY_SIZE = 0.001;
+const OUTLINE_CURVE_SEGMENTS = 14;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 
 export interface IBuildFurnitureMeshOptions {
@@ -54,6 +65,53 @@ interface IRadii {
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), maximum);
+}
+
+function pointInPolygon(point: THREE.Vector2, polygon: readonly THREE.Vector2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+
+    const intersect = yi > point.y !== yj > point.y &&
+      point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function closestPointOnSegment(point: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2): THREE.Vector2 {
+  const ap = new THREE.Vector2(point.x - a.x, point.y - a.y);
+  const ab = new THREE.Vector2(b.x - a.x, b.y - a.y);
+  const ab2 = ab.x * ab.x + ab.y * ab.y;
+  if (ab2 === 0) return a.clone();
+  const t = clamp((ap.x * ab.x + ap.y * ab.y) / ab2, 0, 1);
+  return new THREE.Vector2(a.x + ab.x * t, a.y + ab.y * t);
+}
+
+function closestPointOnPolygon(point: THREE.Vector2, polygon: readonly THREE.Vector2[]): THREE.Vector2 {
+  let closest = new THREE.Vector2(Infinity, Infinity);
+  let minDistSq = Infinity;
+
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const candidate = closestPointOnSegment(point, polygon[j], polygon[i]);
+    const distSq = point.distanceToSquared(candidate);
+    if (distSq < minDistSq) {
+      minDistSq = distSq;
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
+function outlineToPolygon(points: readonly IOutlinePoint[], width: number, height: number, view: TOutlineView): THREE.Vector2[] {
+  return points.map(p => {
+    const x = p.x * width;
+    const y = (view === 'front' || view === 'side') ? -p.y * height : p.y * height;
+    return new THREE.Vector2(x, y);
+  });
 }
 
 function normalizeColor(value: string | undefined, fallback: string): string {
@@ -409,11 +467,393 @@ function createSculptedGeometry(
   return geometry;
 }
 
+function customOutlineViews(part: IFurniturePart): TOutlineView[] {
+  if (!part.outlines) return [];
+  return OUTLINE_VIEWS.filter((view: TOutlineView): boolean => {
+    const points: readonly IOutlinePoint[] | undefined = part.outlines?.[view];
+    return (
+      Array.isArray(points) &&
+      points.length >= 3 &&
+      !isDefaultOutline(points, view, part.shape)
+    );
+  });
+}
+
+function cross2d(first: THREE.Vector2, second: THREE.Vector2): number {
+  return first.x * second.y - first.y * second.x;
+}
+
+function outlineRadiusAtAngle(points: readonly IOutlinePoint[], angle: number): number {
+  const direction: THREE.Vector2 = new THREE.Vector2(Math.cos(angle), Math.sin(angle));
+  let radius: number = 0.5;
+  for (let index = 0; index < points.length; index += 1) {
+    const start: THREE.Vector2 = new THREE.Vector2(points[index].x, points[index].y);
+    const end: THREE.Vector2 = new THREE.Vector2(
+      points[(index + 1) % points.length].x,
+      points[(index + 1) % points.length].y,
+    );
+    const edge: THREE.Vector2 = end.clone().sub(start);
+    const denominator: number = cross2d(direction, edge);
+    if (Math.abs(denominator) < 1e-6) continue;
+    const distance: number = cross2d(start, edge) / denominator;
+    const ratio: number = cross2d(start, direction) / denominator;
+    if (distance > 1e-6 && ratio >= 0 && ratio <= 1) {
+      radius = Math.min(radius, distance);
+    }
+  }
+  return clamp(radius, 0.05, 0.75);
+}
+
+function createOutlineShape(
+  points: readonly IOutlinePoint[],
+  width: number,
+  height: number,
+  view: TOutlineView,
+): THREE.Shape {
+  const vectors: THREE.Vector2[] = points.map(
+    (point: IOutlinePoint): THREE.Vector2 => {
+      const x = point.x * width;
+      // Flip Y for Front and Side views: 2D pad top (y=-0.5) -> 3D +Y, pad bottom (y=+0.5) -> 3D -Y
+      const y = (view === 'front' || view === 'side') ? -point.y * height : point.y * height;
+      return new THREE.Vector2(x, y);
+    },
+  );
+  const shape: THREE.Shape = new THREE.Shape();
+  if (vectors.length === 0) {
+    shape.moveTo(-width / 2, -height / 2);
+    shape.lineTo(width / 2, -height / 2);
+    shape.lineTo(width / 2, height / 2);
+    shape.lineTo(-width / 2, height / 2);
+    shape.closePath();
+    return shape;
+  }
+
+  const first: THREE.Vector2 = vectors[0];
+  const last: THREE.Vector2 = vectors[vectors.length - 1];
+  const start: THREE.Vector2 =
+    points[0].kind === 'smooth' ? midpoint2d(first, last) : first;
+  shape.moveTo(start.x, start.y);
+  for (let index = 0; index < vectors.length; index += 1) {
+    const current: THREE.Vector2 = vectors[index];
+    const next: THREE.Vector2 = vectors[(index + 1) % vectors.length];
+    const currentKind: 'sharp' | 'smooth' = points[index].kind;
+    const nextKind: 'sharp' | 'smooth' = points[(index + 1) % points.length].kind;
+    if (currentKind === 'smooth') {
+      const end: THREE.Vector2 =
+        nextKind === 'smooth' ? midpoint2d(current, next) : next;
+      shape.quadraticCurveTo(current.x, current.y, end.x, end.y);
+      continue;
+    }
+    shape.lineTo(current.x, current.y);
+    if (nextKind === 'smooth') {
+      const mid: THREE.Vector2 = midpoint2d(current, next);
+      shape.lineTo(mid.x, mid.y);
+    } else {
+      shape.lineTo(next.x, next.y);
+    }
+  }
+  shape.closePath();
+  return shape;
+}
+
+function createOutlineExtrudedGeometry(
+  part: IFurniturePart,
+  view: TOutlineView,
+  points: readonly IOutlinePoint[],
+  width: number,
+  height: number,
+  depth: number,
+  bevel: number,
+): THREE.BufferGeometry {
+  const minimumDimension: number = Math.min(width, height, depth);
+  const bevelRadius: number = Math.min(
+    bevel * minimumDimension * 0.35,
+    minimumDimension * 0.22,
+  );
+  const inset: number = bevelRadius * 2;
+  const planeWidth: number = Math.max(
+    MIN_GEOMETRY_SIZE,
+    (view === 'side' ? depth : width) - inset,
+  );
+  const planeHeight: number = Math.max(MIN_GEOMETRY_SIZE, height - inset);
+  const extrudeDepth: number = Math.max(
+    MIN_GEOMETRY_SIZE,
+    (view === 'top' ? height : view === 'front' ? depth : width) - inset,
+  );
+  const geometry: THREE.ExtrudeGeometry = new THREE.ExtrudeGeometry(
+    createOutlineShape(points, planeWidth, planeHeight, view),
+    {
+      depth: extrudeDepth,
+      bevelEnabled: bevelRadius > MIN_GEOMETRY_SIZE / 2,
+      bevelThickness: bevelRadius,
+      bevelSize: bevelRadius,
+      bevelSegments: 4,
+      curveSegments: OUTLINE_CURVE_SEGMENTS,
+      steps: 1,
+    },
+  );
+
+  if (view === 'top') {
+    geometry.rotateX(-Math.PI / 2);
+    geometry.translate(0, -extrudeDepth / 2, 0);
+    applySculptTaper(geometry, part.taper, extrudeDepth, 'y');
+  } else if (view === 'front') {
+    geometry.translate(0, 0, -extrudeDepth / 2);
+    applySculptTaper(geometry, part.taper, extrudeDepth, 'z');
+  } else {
+    geometry.rotateY(Math.PI / 2);
+    geometry.translate(-extrudeDepth / 2, 0, 0);
+  }
+  geometry.deleteAttribute('normal');
+  const nonIndexed = geometry.toNonIndexed();
+  geometry.dispose();
+  nonIndexed.clearGroups();
+  nonIndexed.computeVertexNormals();
+  return nonIndexed;
+}
+
+interface INormalizedOutline {
+  vectors: THREE.Vector2[];
+  kinds: TSculptPointKind[];
+}
+
+function mapOutlineToNormalized2D(
+  points: readonly IOutlinePoint[],
+  view: TOutlineView,
+): INormalizedOutline {
+  const vectors: THREE.Vector2[] = [];
+  const kinds: TSculptPointKind[] = [];
+  for (const point of points) {
+    // Normalized [-0.5, 0.5] shape coordinates.
+    // Front/Side flip Y so the top of the 2D pad (y = -0.5) maps to 3D +Y (up).
+    const x: number = point.x;
+    const y: number = view === 'front' || view === 'side' ? -point.y : point.y;
+    vectors.push(new THREE.Vector2(x, y));
+    kinds.push(point.kind === 'smooth' ? 'smooth' : 'sharp');
+  }
+  return { vectors, kinds };
+}
+
+function ensureCounterClockwise(outline: INormalizedOutline): void {
+  if (outline.vectors.length < 3) return;
+  // Counter-clockwise winding guarantees outward-facing normals after extrusion.
+  if (THREE.ShapeUtils.isClockWise(outline.vectors)) {
+    outline.vectors.reverse();
+    outline.kinds.reverse();
+  }
+}
+
+function buildShapeFromNormalized(outline: INormalizedOutline): THREE.Shape {
+  const { vectors, kinds } = outline;
+  const count: number = vectors.length;
+  const shape: THREE.Shape = new THREE.Shape();
+  if (count === 0) {
+    shape.moveTo(-0.5, -0.5);
+    shape.lineTo(0.5, -0.5);
+    shape.lineTo(0.5, 0.5);
+    shape.lineTo(-0.5, 0.5);
+    shape.closePath();
+    return shape;
+  }
+
+  const first: THREE.Vector2 = vectors[0];
+  const last: THREE.Vector2 = vectors[count - 1];
+  const start: THREE.Vector2 = kinds[0] === 'smooth' ? midpoint2d(first, last) : first;
+  shape.moveTo(start.x, start.y);
+
+  for (let index = 0; index < count; index += 1) {
+    const current: THREE.Vector2 = vectors[index];
+    const next: THREE.Vector2 = vectors[(index + 1) % count];
+    const currentKind: TSculptPointKind = kinds[index];
+    const nextKind: TSculptPointKind = kinds[(index + 1) % count];
+    if (currentKind === 'smooth') {
+      const end: THREE.Vector2 = nextKind === 'smooth' ? midpoint2d(current, next) : next;
+      shape.quadraticCurveTo(current.x, current.y, end.x, end.y);
+      continue;
+    }
+    shape.lineTo(current.x, current.y);
+    if (nextKind === 'smooth') {
+      const mid: THREE.Vector2 = midpoint2d(current, next);
+      shape.lineTo(mid.x, mid.y);
+    } else {
+      shape.lineTo(next.x, next.y);
+    }
+  }
+  shape.closePath();
+  return shape;
+}
+
+function createPrismFromOutline(
+  points: readonly IOutlinePoint[],
+  view: TOutlineView,
+): THREE.BufferGeometry {
+  const outline: INormalizedOutline = mapOutlineToNormalized2D(points, view);
+  ensureCounterClockwise(outline);
+  const shape: THREE.Shape = buildShapeFromNormalized(outline);
+
+  const geometry: THREE.ExtrudeGeometry = new THREE.ExtrudeGeometry(shape, {
+    depth: 1.4,
+    bevelEnabled: false,
+    curveSegments: 16,
+    steps: 1,
+  });
+
+  // Center strictly at (0, 0, 0) spanning [-0.7, +0.7] BEFORE any axis rotation.
+  geometry.translate(0, 0, -0.7);
+
+  // Pure right-handed rotations only (never negative scale) to preserve winding.
+  if (view === 'top') {
+    geometry.rotateX(Math.PI / 2);
+  } else if (view === 'side') {
+    geometry.rotateY(Math.PI / 2);
+  }
+  // front: shape already lies in X-Y and extrudes along Z — no rotation needed.
+
+  // Convert to an indexed, manifold, outward-winding geometry for CSG.
+  geometry.deleteAttribute('uv');
+  geometry.deleteAttribute('normal');
+  const merged: THREE.BufferGeometry = mergeVertices(geometry);
+  geometry.dispose();
+  merged.clearGroups();
+  merged.computeVertexNormals();
+  return merged;
+}
+
+function createUnitBoxBrush(): Brush {
+  const brush: Brush = new Brush(new THREE.BoxGeometry(1, 1, 1));
+  brush.prepareGeometry();
+  brush.updateMatrixWorld();
+  return brush;
+}
+
+function hasTriangles(brush: Brush): boolean {
+  const position: THREE.BufferAttribute | undefined = brush.geometry.getAttribute(
+    'position',
+  ) as THREE.BufferAttribute | undefined;
+  return position !== undefined && position.count > 0;
+}
+
+function createProjectedOutlineGeometry(
+  part: IFurniturePart,
+  views: readonly TOutlineView[],
+  width: number,
+  height: number,
+  depth: number,
+): THREE.BufferGeometry {
+  const outlines: IFurniturePartOutlines =
+    cloneFurniturePartOutlines(part.outlines) ?? createDefaultFurnitureOutlines(part.shape);
+
+  const evaluator: Evaluator = new Evaluator();
+  evaluator.attributes = ['position', 'normal'];
+
+  const viewParams: ReadonlyArray<{ view: TOutlineView; points: readonly IOutlinePoint[] }> = [
+    { view: 'top', points: outlines.top },
+    { view: 'front', points: outlines.front },
+    { view: 'side', points: outlines.side },
+  ];
+
+  let resultBrush: Brush | null = null;
+
+  for (const { view, points } of viewParams) {
+    if (!views.includes(view)) continue;
+    if (!points || points.length < 3) continue;
+
+    const prismBrush: Brush = new Brush(createPrismFromOutline(points, view));
+    prismBrush.prepareGeometry();
+    prismBrush.updateMatrixWorld();
+
+    let candidate: Brush;
+    if (resultBrush === null) {
+      // First active view: clip against the unit bounding box to guarantee bounds.
+      const boxBrush: Brush = createUnitBoxBrush();
+      candidate = evaluator.evaluate(boxBrush, prismBrush, INTERSECTION);
+      boxBrush.dispose();
+    } else {
+      candidate = evaluator.evaluate(resultBrush, prismBrush, INTERSECTION);
+    }
+    prismBrush.dispose();
+
+    candidate.prepareGeometry();
+    candidate.updateMatrixWorld();
+
+    // Zero-triangle guard: never let the mesh vanish from the stage.
+    if (!hasTriangles(candidate)) {
+      console.warn(
+        `[furniture-mesh] CSG intersection produced empty geometry for view "${view}"; keeping last valid geometry.`,
+      );
+      candidate.dispose();
+      if (resultBrush === null) {
+        resultBrush = createUnitBoxBrush();
+      }
+      continue;
+    }
+
+    if (resultBrush !== null) resultBrush.dispose();
+    resultBrush = candidate;
+  }
+
+  if (resultBrush === null) {
+    // No valid views: fall back to the unit bounding box.
+    resultBrush = createUnitBoxBrush();
+  }
+
+  const resultGeometry: THREE.BufferGeometry = resultBrush.geometry;
+  resultBrush.dispose();
+
+  // Scale from normalized [-0.5, 0.5] to actual dimensions.
+  const positions: THREE.BufferAttribute = resultGeometry.getAttribute(
+    'position',
+  ) as THREE.BufferAttribute;
+  for (let index = 0; index < positions.count; index += 1) {
+    positions.setXYZ(
+      index,
+      positions.getX(index) * width,
+      positions.getY(index) * height,
+      positions.getZ(index) * depth,
+    );
+  }
+  positions.needsUpdate = true;
+
+  // Crisp normals for the final rendered mesh.
+  resultGeometry.deleteAttribute('normal');
+  const nonIndexed: THREE.BufferGeometry = resultGeometry.toNonIndexed();
+  resultGeometry.dispose();
+  nonIndexed.clearGroups();
+  nonIndexed.computeVertexNormals();
+  return nonIndexed;
+}
+
 function createPartGeometry(part: IFurniturePart): IPartGeometryResult {
   const width: number = Math.max(part.dimensions.width, MIN_GEOMETRY_SIZE);
   const height: number = Math.max(part.dimensions.height, MIN_GEOMETRY_SIZE);
   const depth: number = Math.max(part.dimensions.depth, MIN_GEOMETRY_SIZE);
   const bevel: number = clamp(part.bevel, 0, 1);
+  const customViews: TOutlineView[] = customOutlineViews(part);
+
+  if (customViews.length > 0) {
+    if (customViews.length === 1) {
+      const view: TOutlineView = customViews[0];
+      const points: readonly IOutlinePoint[] | undefined = part.outlines?.[view];
+      if (points && points.length >= 3) {
+        return {
+          geometry: createOutlineExtrudedGeometry(
+            part,
+            view,
+            points,
+            width,
+            height,
+            depth,
+            bevel,
+          ),
+          scale: new THREE.Vector3(1, 1, 1),
+        };
+      }
+    }
+    return {
+      geometry: createProjectedOutlineGeometry(part, customViews, width, height, depth),
+      scale: new THREE.Vector3(1, 1, 1),
+    };
+  }
 
   switch (part.shape) {
     case 'cylinder': {

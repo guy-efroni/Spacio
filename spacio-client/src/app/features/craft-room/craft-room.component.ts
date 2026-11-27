@@ -19,15 +19,12 @@ import {
   FURNITURE_PART_ID_USER_DATA_KEY,
   HtmlTag,
   IFurnitureBlueprint,
-  ISculptPoint,
+  IFurniturePartOutlines,
   KeyboardKey,
   TMaterialPreset,
+  TOutlineView,
   TPartShape,
-  TSculptMode,
-  TSculptPresetId,
-  createFurniturePartSculpt,
-  isSculptShape,
-  sculptModeForPartShape,
+  createDefaultFurnitureOutlines,
 } from '@spacio/shared-types';
 import {
   CraftWorkbenchService,
@@ -102,19 +99,9 @@ export class CraftRoomComponent implements OnDestroy {
   public readonly activeTab = this._activeTab.asReadonly();
   public readonly sculptorOpen = this._sculptorOpen.asReadonly();
 
-  public readonly sculptPoints: Signal<readonly ISculptPoint[]> = computed(() => {
+  public readonly shapeOutlines: Signal<IFurniturePartOutlines> = computed(() => {
     const part = this.selectedPart();
-    if (!part) return [];
-    if (part.sculpt) return part.sculpt.points;
-    return createFurniturePartSculpt(
-      sculptModeForPartShape(part.shape),
-      part.shape === 'lathe-360' ? 'turned-leg' : 'rectangle',
-    ).points;
-  });
-  public readonly sculptMode: Signal<TSculptMode> = computed(() => {
-    const part = this.selectedPart();
-    if (!part) return 'extrude';
-    return part.sculpt?.mode ?? sculptModeForPartShape(part.shape);
+    return part?.outlines ?? createDefaultFurnitureOutlines(part?.shape ?? 'box');
   });
 
   private _renderer?: THREE.WebGLRenderer;
@@ -227,32 +214,24 @@ export class CraftRoomComponent implements OnDestroy {
     this._activeTab.set(tab);
   }
 
-  public onSculptOutline(): void {
-    if (!this.selectedPart()) return;
-    this._workbench.sculptSelectedPart();
+  public onEditShape(): void {
+    const part = this.selectedPart();
+    if (!part) return;
+    this._workbench.openShapeStudio(part.id);
     this._sculptorOpen.set(true);
     this._activeTab.set('shape');
   }
 
-  public onSculptPointsChange(points: readonly ISculptPoint[]): void {
-    this._workbench.updateSculptPoints(points);
+  public onOutlinesChange(outlines: IFurniturePartOutlines): void {
+    this._workbench.updatePartOutlines(outlines);
   }
 
-  public onSculptModeChange(mode: TSculptMode): void {
-    this._workbench.setSculptMode(mode);
-  }
-
-  public onSculptPresetChange(preset: TSculptPresetId): void {
-    this._workbench.applySculptPreset(preset);
+  public onOutlineReset(view: TOutlineView): void {
+    this._workbench.resetPartOutline(view);
   }
 
   public closeSculptor(): void {
     this._closeSculptor();
-  }
-
-  public isSculptedPart(): boolean {
-    const part = this.selectedPart();
-    return !!part && isSculptShape(part.shape);
   }
 
   public onPartNameChange(event: Event): void {

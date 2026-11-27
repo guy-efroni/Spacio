@@ -14,6 +14,20 @@ export type TSculptMode = "extrude" | "lathe";
 
 export type TSculptPointKind = "sharp" | "smooth";
 
+export type TOutlineView = "top" | "front" | "side";
+
+export interface IOutlinePoint {
+  x: number;
+  y: number;
+  kind: TSculptPointKind;
+}
+
+export interface IFurniturePartOutlines {
+  top: IOutlinePoint[];
+  front: IOutlinePoint[];
+  side: IOutlinePoint[];
+}
+
 export type TSculptPresetId =
   "rectangle" | "l-shape" | "arch" | "kidney" | "pill" | "turned-leg";
 
@@ -57,6 +71,7 @@ export interface IFurniturePart {
   materialPreset: TMaterialPreset;
   color: string;
   sculpt?: IFurniturePartSculpt;
+  outlines?: IFurniturePartOutlines;
 }
 
 export interface IFurniturePartMaterialOverride {

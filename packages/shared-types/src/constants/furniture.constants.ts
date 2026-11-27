@@ -7,9 +7,12 @@ import {
 import {
   IFurniturePart,
   IFurniturePartDimensions,
+  IFurniturePartOutlines,
   IFurniturePartSculpt,
+  IOutlinePoint,
   ISculptPoint,
   TMaterialPreset,
+  TOutlineView,
   TPartShape,
   TSculptMode,
   TSculptPointKind,
@@ -435,6 +438,131 @@ export function sculptModeForPartShape(shape: TPartShape): TSculptMode {
     : "extrude";
 }
 
+export const OUTLINE_MIN_POINTS = 3;
+export const OUTLINE_MAX_POINTS = 24;
+export const OUTLINE_COORD_MIN = -0.5;
+export const OUTLINE_COORD_MAX = 0.5;
+export const OUTLINE_VIEWS: readonly TOutlineView[] = ["top", "front", "side"];
+
+export function clampOutlineCoordinate(value: number): number {
+  return Number.isFinite(value)
+    ? Math.min(OUTLINE_COORD_MAX, Math.max(OUTLINE_COORD_MIN, value))
+    : 0;
+}
+
+export function normalizeOutlinePoints(
+  points: readonly IOutlinePoint[],
+): IOutlinePoint[] {
+  if (!Array.isArray(points)) return [];
+  const normalized: IOutlinePoint[] = [];
+  for (const point of points) {
+    if (!point || typeof point !== "object") continue;
+    const x: number = clampOutlineCoordinate(Number(point.x));
+    const y: number = clampOutlineCoordinate(Number(point.y));
+    const previous: IOutlinePoint | undefined = normalized[normalized.length - 1];
+    if (previous && Math.hypot(previous.x - x, previous.y - y) < 0.002) continue;
+    normalized.push({ x, y, kind: point.kind === "smooth" ? "smooth" : "sharp" });
+    if (normalized.length >= OUTLINE_MAX_POINTS) break;
+  }
+  return normalized;
+}
+
+export function rectangleOutline(kind: TSculptPointKind = "sharp"): IOutlinePoint[] {
+  return [
+    { x: -0.5, y: -0.5, kind },
+    { x: 0.5, y: -0.5, kind },
+    { x: 0.5, y: 0.5, kind },
+    { x: -0.5, y: 0.5, kind },
+  ];
+}
+
+function circleOutline(segments: number = 20): IOutlinePoint[] {
+  const points: IOutlinePoint[] = [];
+  for (let index = 0; index < segments; index += 1) {
+    const angle: number = (index / segments) * Math.PI * 2;
+    points.push({
+      x: Math.cos(angle) * 0.5,
+      y: Math.sin(angle) * 0.5,
+      kind: "smooth",
+    });
+  }
+  return points;
+}
+
+function trapezoidOutline(): IOutlinePoint[] {
+  return [
+    { x: -0.5, y: -0.5, kind: "sharp" },
+    { x: 0.5, y: -0.5, kind: "sharp" },
+    { x: 0.18, y: 0.5, kind: "sharp" },
+    { x: -0.18, y: 0.5, kind: "sharp" },
+  ];
+}
+
+export function createDefaultFurnitureOutlines(shape: TPartShape): IFurniturePartOutlines {
+  switch (shape) {
+    case "cylinder":
+      return { top: circleOutline(), front: rectangleOutline(), side: rectangleOutline() };
+    case "cone":
+      return { top: circleOutline(), front: trapezoidOutline(), side: trapezoidOutline() };
+    case "capsule":
+    case "torus":
+    case "lathe-360":
+      return {
+        top: circleOutline(),
+        front: rectangleOutline("smooth"),
+        side: rectangleOutline("smooth"),
+      };
+    default:
+      return {
+        top: rectangleOutline(),
+        front: rectangleOutline(),
+        side: rectangleOutline(),
+      };
+  }
+}
+
+export function cloneFurniturePartOutlines(
+  outlines: IFurniturePartOutlines | undefined,
+): IFurniturePartOutlines | undefined {
+  if (!outlines) return undefined;
+  const copyView = (points: readonly IOutlinePoint[] | undefined): IOutlinePoint[] => {
+    const normalized: IOutlinePoint[] = normalizeOutlinePoints(points ?? []);
+    return normalized.length >= OUTLINE_MIN_POINTS ? normalized : rectangleOutline();
+  };
+  return {
+    top: copyView(outlines.top),
+    front: copyView(outlines.front),
+    side: copyView(outlines.side),
+  };
+}
+
+export function outlinePointsEqual(
+  first: readonly IOutlinePoint[],
+  second: readonly IOutlinePoint[],
+): boolean {
+  if (first.length !== second.length) return false;
+  for (let index = 0; index < first.length; index += 1) {
+    const a: IOutlinePoint = first[index];
+    const b: IOutlinePoint = second[index];
+    if (
+      Math.abs(a.x - b.x) > 0.0005 ||
+      Math.abs(a.y - b.y) > 0.0005 ||
+      a.kind !== b.kind
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isDefaultOutline(
+  points: readonly IOutlinePoint[],
+  view: TOutlineView,
+  shape: TPartShape,
+): boolean {
+  return outlinePointsEqual(points, createDefaultFurnitureOutlines(shape)[view]);
+}
+
 export const DEFAULT_FURNITURE_SCALE: IVector3D = { x: 1, y: 1, z: 1 };
 export const DEFAULT_FURNITURE_ROTATION: IEulerRotation = { x: 0, y: 0, z: 0 };
 export const DEFAULT_FURNITURE_STYLE_OPTIONS: Record<
@@ -529,6 +657,7 @@ export function cloneFurniturePart(part: IFurniturePart): IFurniturePart {
     materialPreset: part.materialPreset,
     color: part.color,
     sculpt: cloneFurniturePartSculpt(part.sculpt),
+    outlines: cloneFurniturePartOutlines(part.outlines),
   };
 }
 
